@@ -43,7 +43,7 @@ app.post("/generate-video", async (req, res) => {
     console.log("Video generation triggered");
 
     const {
-      scene_frame_upload_destination, 
+      scene_frame_upload_destination,
       slides,
       audioUrl,
       assContent,
@@ -132,13 +132,13 @@ app.post("/generate-video", async (req, res) => {
 
     // ── Upload to Supabase Storage ───────────────────────────────────────────
     const fileBuffer = fs.readFileSync(outputLocation);
-    const storagePath = scene_frame_upload_destination // folder structure inside the bucket
+    const storagePath = scene_frame_upload_destination; // folder structure inside the bucket
 
     const { error: uploadError } = await supabase.storage
       .from(BUCKET)
       .upload(storagePath, fileBuffer, {
         contentType: "video/mp4",
-        upsert: false,
+        upsert: true, // overwrite if file already exists
       });
 
     if (uploadError) {
@@ -187,7 +187,7 @@ app.post("/generate-video", async (req, res) => {
     });
   }
 });
- 
+
 // ─────────────────────────────────────────────
 // Bundle Remotion project on startup
 // ─────────────────────────────────────────────
