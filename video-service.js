@@ -6,38 +6,51 @@ import { fileURLToPath } from "url";
 import cors from "cors";
 import fs from "fs";
 import dotenv from "dotenv";
+
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const PORT = 5000;
+const NGROK_API = "http://127.0.0.1:4040/api";
+const TUNNEL_NAME = "video-service";
+
 const app = express();
 app.use(express.json());
 app.use(cors());
 
-// ── Supabase client (dynamic import) ─────────────────────────────────────────
+// ── Supabase client (dynamic import) ─────────────────────────
 const supabase = await (async () => {
   const { createClient } = await import("@supabase/supabase-js");
   return createClient(
     process.env.SUPABASE_URL,
-    process.env.SUPABASE_SERVICE_KEY // Use service key so uploads bypass RLS
+    process.env.SUPABASE_SERVICE_KEY
   );
 })();
 
 const BUCKET = process.env.SUPABASE_BUCKET;
 
-// Ensure output directory exists
+// ── Ensure output directory exists ───────────────────────────
 const outDir = path.join(__dirname, "out");
 if (!fs.existsSync(outDir)) fs.mkdirSync(outDir);
 
+// ── Remotion entry ───────────────────────────────────────────
 const entry = path.join(__dirname, "src/index.ts");
 let bundleLocation;
+
+// ─────────────────────────────────────────────
+// GET /
+// ─────────────────────────────────────────────
+app.get("/", (req, res) => {
+  res.json({ status: "video server running" });
+});
 
 // ─────────────────────────────────────────────
 // POST /generate-video
 // ─────────────────────────────────────────────
 app.post("/generate-video", async (req, res) => {
-  let outputLocation = null; // track for cleanup
+  let outputLocation = null;
 
   try {
     console.log("Video generation triggered");
@@ -52,37 +65,29 @@ app.post("/generate-video", async (req, res) => {
       fps = 30,
     } = req.body;
 
-    console.log("Received slides:", JSON.stringify(slides, null, 2));
-    console.log("Audio URL:", audioUrl);
-    console.log("Audio duration:", audioDuration);
-    console.log("ASS content length:", assContent?.length ?? 0);
-
     if (!bundleLocation) {
       return res.status(500).json({
         success: false,
-        error: "Server not fully initialized: Bundle not ready",
+        error: "Server not ready: bundle not initialized",
       });
     }
 
-    // ── Validate slides ──────────────────────────────────────────────────────
     if (!slides || !Array.isArray(slides) || slides.length === 0) {
       return res.status(400).json({
         success: false,
-        error: "No slides provided or slides is invalid",
+        error: "Slides missing or invalid",
       });
     }
 
     for (let i = 0; i < slides.length; i++) {
-      const slide = slides[i];
-      if (!slide.image || typeof slide.duration !== "number") {
+      if (!slides[i].image || typeof slides[i].duration !== "number") {
         return res.status(400).json({
           success: false,
-          error: `Slide at index ${i} is missing required fields (image, duration)`,
+          error: `Slide ${i} missing image or duration`,
         });
       }
     }
 
-    // ── Build inputProps ─────────────────────────────────────────────────────
     const inputProps = {
       slides,
       backgroundColor,
@@ -92,31 +97,17 @@ app.post("/generate-video", async (req, res) => {
       audioDuration: audioDuration ?? null,
     };
 
-    // ── Get compositions ─────────────────────────────────────────────────────
     const compositions = await getCompositions(bundleLocation, { inputProps });
-
-    console.log(
-      "Available compositions:",
-      compositions.map((c) => c.id)
-    );
 
     const composition = compositions.find((c) => c.id === "DynamicVideo");
 
     if (!composition) {
       return res.status(500).json({
         success: false,
-        error: "Composition 'DynamicVideo' not found in bundle",
+        error: "Composition 'DynamicVideo' not found",
       });
     }
 
-    console.log(
-      "Composition found:",
-      composition.id,
-      "| durationInFrames:",
-      composition.durationInFrames
-    );
-
-    // ── Render ───────────────────────────────────────────────────────────────
     const filename = `output-${Date.now()}-${Math.floor(Math.random() * 1000)}.mp4`;
     outputLocation = path.join(outDir, filename);
 
@@ -128,46 +119,30 @@ app.post("/generate-video", async (req, res) => {
       inputProps,
     });
 
-    console.log("Video rendered successfully:", filename);
+    console.log("Video rendered:", filename);
 
-    // ── Upload to Supabase Storage ───────────────────────────────────────────
+    // ── Upload to Supabase ─────────────────────
     const fileBuffer = fs.readFileSync(outputLocation);
-    const storagePath = scene_frame_upload_destination; // folder structure inside the bucket
+    const storagePath = scene_frame_upload_destination;
 
     const { error: uploadError } = await supabase.storage
       .from(BUCKET)
       .upload(storagePath, fileBuffer, {
         contentType: "video/mp4",
-        upsert: true, // overwrite if file already exists
+        upsert: true,
       });
 
     if (uploadError) {
-      console.error("Supabase upload error:", uploadError);
-      return res.status(500).json({
-        success: false,
-        error: `Failed to upload video to Supabase: ${uploadError.message}`,
-      });
+      throw uploadError;
     }
 
-    // ── Get public URL ───────────────────────────────────────────────────────
-    const { data, error: urlError } = supabase.storage
+    const { data } = supabase.storage
       .from(BUCKET)
       .getPublicUrl(storagePath);
 
-    if (urlError) {
-      console.error("Supabase getPublicUrl error:", urlError);
-      return res.status(500).json({
-        success: false,
-        error: `Failed to get public URL: ${urlError.message}`,
-      });
-    }
-
     const publicUrl = data.publicUrl;
-    console.log("Video uploaded to Supabase:", publicUrl);
 
-    // ── Delete local file ────────────────────────────────────────────────────
     fs.unlinkSync(outputLocation);
-    console.log("Local file deleted:", filename);
 
     return res.json({
       success: true,
@@ -176,7 +151,6 @@ app.post("/generate-video", async (req, res) => {
   } catch (err) {
     console.error("Video generation error:", err);
 
-    // Clean up local file on error too
     if (outputLocation && fs.existsSync(outputLocation)) {
       fs.unlinkSync(outputLocation);
     }
@@ -189,19 +163,76 @@ app.post("/generate-video", async (req, res) => {
 });
 
 // ─────────────────────────────────────────────
-// Bundle Remotion project on startup
+// Start ngrok tunnel (via agent API directly)
+// ─────────────────────────────────────────────
+async function startNgrok() {
+  try {
+    // Delete existing tunnel if it exists (ignore errors if it doesn't)
+    await fetch(`${NGROK_API}/tunnels/${TUNNEL_NAME}`, {
+      method: "DELETE",
+    }).catch(() => {});
+
+    // Small delay to let ngrok clean up
+    await new Promise((r) => setTimeout(r, 500));
+
+    // Create a fresh tunnel
+    const res = await fetch(`${NGROK_API}/tunnels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: TUNNEL_NAME,
+        proto: "http",
+        addr: String(PORT),
+      }),
+    });
+
+    const data = await res.json();
+
+    if (!res.ok) {
+      throw new Error(data?.details?.err || data?.msg || "Unknown ngrok error");
+    }
+
+    const url = data.public_url;
+    console.log("🌍 Public URL:", url);
+    console.log("🎬 Generate video endpoint:", `${url}/generate-video`);
+  } catch (err) {
+    console.error("Ngrok failed:", err.message);
+  }
+}
+
+// ─────────────────────────────────────────────
+// Start server
 // ─────────────────────────────────────────────
 (async () => {
   try {
     console.log("Bundling Remotion project...");
-    bundleLocation = await bundle({ entryPoint: entry });
-    console.log("Bundle ready at:", bundleLocation);
 
-    app.listen(5000, () =>
-      console.log("Video service running on http://localhost:5000")
-    );
+    bundleLocation = await bundle({
+      entryPoint: entry,
+    });
+
+    console.log("Bundle ready");
+
+    app.listen(PORT, async () => {
+      console.log(`Video service running on http://localhost:${PORT}`);
+
+      await startNgrok();
+    });
   } catch (err) {
-    console.error("Failed to bundle Remotion project at startup:", err);
+    console.error("Failed to start server:", err);
     process.exit(1);
   }
-})();
+})(); 
+
+// ─────────────────────────────────────────────
+// Graceful shutdown
+// ─────────────────────────────────────────────
+process.on("SIGINT", async () => {
+  console.log("Shutting down...");
+
+  await fetch(`${NGROK_API}/tunnels/${TUNNEL_NAME}`, {
+    method: "DELETE",
+  }).catch(() => {});
+
+  process.exit();
+}); 

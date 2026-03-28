@@ -32,10 +32,6 @@ export type VideoTemplateProps = {
 // Helpers
 // ─────────────────────────────────────────────
 
-/**
- * Normalize direction strings the AI might return into the
- * exact strings the SlideRenderer switch handles.
- */
 function normalizeDirection(direction: string): string {
   const map: Record<string, string> = {
     in: "zoom-in",
@@ -65,9 +61,11 @@ export const VideoTemplate = ({
 
   let currentFrameOffset = 0;
 
+  console.log("SUBTITLES:", subtitles);
+
   return (
     <AbsoluteFill style={{ backgroundColor }}>
-      {/* ── Voiceover audio: starts at frame 0, plays its natural length ── */}
+      {/* ── Voiceover audio ── */}
       {audioUrl && <Audio src={audioUrl} />}
 
       {/* ── Image slides ── */}
@@ -87,7 +85,6 @@ export const VideoTemplate = ({
                 ...slide,
                 kenBurns: {
                   direction: normalizeDirection(slide.kenBurns?.direction),
-                  // Clamp intensity to match the prompt range (0.05–0.5)
                   intensity: Math.max(
                     0.05,
                     Math.min(0.5, slide.kenBurns?.intensity ?? 0.1)
@@ -100,10 +97,21 @@ export const VideoTemplate = ({
         );
       })}
 
-      {/* ── Subtitle cues, each in its own timed Sequence ── */}
+      {/* ── Subtitle cues ── */}
       {subtitles.map((cue, index) => {
+        const totalVideoFrames = slides.reduce(
+          (sum, slide) => sum + Math.ceil(slide.duration * fps),
+          0
+        );
+
         const startFrame = Math.round(cue.start * fps);
-        const endFrame = Math.round(cue.end * fps);
+        const cueEndFrame = Math.round(cue.end * fps);
+
+        const endFrame =
+          cueEndFrame >= totalVideoFrames
+            ? Math.min(totalVideoFrames - 1, cueEndFrame)
+            : Math.min(totalVideoFrames, cueEndFrame);
+
         const durationInFrames = Math.max(1, endFrame - startFrame);
 
         return (
@@ -179,7 +187,6 @@ const SlideRenderer = ({
   const totalFrames = Math.ceil(slide.duration * fps);
   const intensity = slide.kenBurns.intensity ?? 0.1;
 
-  // ── Ken Burns ──
   let scale = 1;
   let translateX = 0;
   let translateY = 0;
@@ -223,45 +230,36 @@ const SlideRenderer = ({
       scale = 1;
   }
 
-  // ── Transition / opacity ──
+  // ── Safe transition frames: fadeOutStart is always strictly > fadeInEnd ──
+  const transitionFrames = Math.min(15, Math.floor(totalFrames / 4));
+  const fadeInEnd = Math.max(1, transitionFrames);
+  const fadeOutStart = Math.max(fadeInEnd + 1, totalFrames - transitionFrames);
+
   let opacity = 1;
-  const transitionFrames = Math.min(15, Math.floor(totalFrames / 2));
 
   switch (slide.transition) {
     case "fade":
-      opacity = interpolate(
-        frame,
-        [0, transitionFrames, totalFrames - transitionFrames, totalFrames],
-        [0, 1, 1, 0],
-        { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
-      );
-      break;
-
     case "fade-to-black":
-      // Fade in from black at start, fade out to black at end
-      opacity = interpolate(
-        frame,
-        [0, transitionFrames, totalFrames - transitionFrames, totalFrames],
-        [0, 1, 1, 0],
-        { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
-      );
-      break;
-
     case "fade-to-white":
-      opacity = interpolate(
-        frame,
-        [0, transitionFrames, totalFrames - transitionFrames, totalFrames],
-        [0, 1, 1, 0],
-        { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
-      );
+      if (totalFrames >= 4) {
+        opacity = interpolate(
+          frame,
+          [0, fadeInEnd, fadeOutStart, totalFrames],
+          [0, 1, 1, 0],
+          { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+        );
+      }
       break;
 
     case "crossfade":
-      // Fade in only (out is handled by the next slide fading in over it)
-      opacity = interpolate(frame, [0, transitionFrames], [0, 1], {
-        extrapolateLeft: "clamp",
-        extrapolateRight: "clamp",
-      });
+      if (totalFrames >= 2) {
+        opacity = interpolate(
+          frame,
+          [0, Math.max(1, transitionFrames)],
+          [0, 1],
+          { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+        );
+      }
       break;
 
     case "slide-left":
@@ -270,8 +268,6 @@ const SlideRenderer = ({
     case "slide-down":
     case "zoom":
     case "wipe":
-      // These would need more complex implementations with spring/translate.
-      // For now they render at full opacity — extend here as needed.
       opacity = 1;
       break;
 
@@ -297,4 +293,4 @@ const SlideRenderer = ({
       />
     </AbsoluteFill>
   );
-};
+};  

@@ -8,11 +8,12 @@ function parseAssTime(timeStr: string): number {
   // Format: H:MM:SS.CC
   const [h, m, rest] = timeStr.split(":");
   const [s, cs] = rest.split(".");
+
   return (
-    parseInt(h) * 3600 +
-    parseInt(m) * 60 +
-    parseInt(s) +
-    parseInt(cs) / 100
+    parseInt(h, 10) * 3600 +
+    parseInt(m, 10) * 60 +
+    parseInt(s, 10) +
+    parseInt(cs, 10) / 100
   );
 }
 
@@ -21,10 +22,14 @@ export function parseAss(assContent: string): SubtitleCue[] {
   const cues: SubtitleCue[] = [];
 
   for (const line of lines) {
-    if (!line.startsWith("Dialogue:")) continue;
+    const trimmed = line.trim();
 
-    // Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-    const parts = line.split(",");
+    if (!trimmed.startsWith("Dialogue:")) continue;
+
+    // Format:
+    // Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+    const parts = trimmed.split(",");
+
     if (parts.length < 10) continue;
 
     const start = parseAssTime(parts[1].trim());
@@ -32,16 +37,24 @@ export function parseAss(assContent: string): SubtitleCue[] {
 
     // Text is everything after the 9th comma
     const rawText = parts.slice(9).join(",").trim();
+
     const text = rawText
-      .replace(/\{[^}]*\}/g, "")   // remove {override tags}
-      .replace(/\\N/g, "\n")        // \N → newline
-      .replace(/\\n/g, "\n")        // \n → newline
+      .replace(/\{[^}]*\}/g, "") // remove ASS override tags like {\i1}
+      .replace(/\\N/g, "\n")     // ASS newline
+      .replace(/\\n/g, "\n")     // fallback newline
       .trim();
 
     if (text.length > 0) {
-      cues.push({ start, end, text });
+      cues.push({
+        start,
+        end,
+        text,
+      });
     }
   }
+
+  // Optional debug
+  // console.log("Parsed ASS subtitles:", cues);
 
   return cues;
 }
