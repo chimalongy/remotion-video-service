@@ -38,12 +38,13 @@ export function parseAss(assContent: string): SubtitleCue[] {
     // Text is everything after the 9th comma
     const rawText = parts.slice(9).join(",").trim();
 
-    const text = rawText
+    let text = rawText
       .replace(/\{[^}]*\}/g, "") // remove ASS override tags like {\i1}
       .replace(/\\N/g, "\n")     // ASS newline
       .replace(/\\n/g, "\n")     // fallback newline
       .trim();
 
+    text = text.replace(/\\/g, " ");
     if (text.length > 0) {
       cues.push({
         start,
